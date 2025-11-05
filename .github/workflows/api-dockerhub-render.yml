@@ -1,0 +1,54 @@
+name: API → Docker Hub → Render
+
+on:
+  push:
+    branches: ["main"]        # כל push ל-main → דוחף :latest
+    tags:
+      - "v*"                  # כל תג v* → דוחף גם :vX.Y.Z ומפעיל Render
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: ${{ secrets.DOCKER_USERNAME }}/iagent  # roeebronfeld/iagent
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # לא מחייב לבנות את המונורפו כאן; משאירים מינימלי
+      - name: Docker Hub login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Prepare tags
+        id: prep
+        run: |
+          TAGS="${{ env.IMAGE_NAME }}:latest"
+          if [[ "${{ startsWith(github.ref, 'refs/tags/v') }}" == "true" ]]; then
+            VERSION="${GITHUB_REF##*/}"   # v1.2.3
+            TAGS="$TAGS,${{ env.IMAGE_NAME }}:${VERSION}"
+          fi
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+
+      # משתמש ב-Dockerfile הקיים שלך בלי לשנות קוד
+      - name: Build & Push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          push: true
+          tags: ${{ steps.prep.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # יופעל רק כשדוחפים תג v*
+      - name: Trigger Render Deploy Hook (on releases)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
